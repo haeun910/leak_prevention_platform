@@ -96,7 +96,7 @@ backend/
 │   ├── core/                설정 · DB · 보안
 │   └── schemas/             요청·응답 형식
 ├── models/label_info.json   학습한 모델의 레이블 정보
-├── tests/                   정규식 회귀 테스트
+├── tests/                   정규식 · 인증/권한 회귀 테스트 (python -m pytest tests)
 └── tools/                   처리 시간 측정
 frontend/
 └── src/
