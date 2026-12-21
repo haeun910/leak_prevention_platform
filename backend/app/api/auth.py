@@ -1,3 +1,5 @@
+import re
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -20,6 +22,25 @@ DEPARTMENTS = [
     "디자인",
     "운영",
 ]
+
+
+# < 회원가입 입력 검증 > : 프론트 검증을 거치지 않고 API를 직접 호출해도 같은 규칙을 적용
+_EMAIL_FORMAT = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+PASSWORD_MIN_LENGTH = 8
+PASSWORD_MAX_BYTES = 72  # bcrypt는 72바이트까지만 해시에 반영함
+USERNAME_MAX_LENGTH = 254
+NAME_MAX_LENGTH = 50
+
+
+def _validate_registration(req: RegisterRequest) -> None:
+    if len(req.username) > USERNAME_MAX_LENGTH or not _EMAIL_FORMAT.match(req.username):
+        raise HTTPException(status_code=400, detail="올바른 이메일 형식이 아닙니다.")
+    if len(req.password) < PASSWORD_MIN_LENGTH:
+        raise HTTPException(status_code=400, detail=f"비밀번호는 {PASSWORD_MIN_LENGTH}자 이상 입력해 주세요.")
+    if len(req.password.encode("utf-8")) > PASSWORD_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="비밀번호가 너무 깁니다.")
+    if not req.name.strip() or len(req.name) > NAME_MAX_LENGTH:
+        raise HTTPException(status_code=400, detail="이름을 확인해 주세요.")
 
 
 def _user_payload(user: User) -> dict:
@@ -47,6 +68,7 @@ def login(req: LoginRequest, db: Session = Depends(get_db)):
 
 @router.post("/register", response_model=TokenResponse)
 def register(req: RegisterRequest, db: Session = Depends(get_db)):
+    _validate_registration(req)
     if db.query(User).filter(User.username == req.username).first():
         raise HTTPException(status_code=400, detail="이미 사용 중인 아이디입니다.")
     if req.department not in DEPARTMENTS:
@@ -55,7 +77,7 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
     user = User(
         username=req.username,
         password_hash=hash_password(req.password),
-        name=req.name,
+        name=req.name.strip(),
         department=req.department,
         role="user",
     )
