@@ -65,6 +65,7 @@ RISK_MAP = {
     "카드번호": "high", 
     "계좌번호": "high", 
     "여권번호": "high",
+    "운전면허번호": "high",
     "전화번호": "medium", 
     "이메일": "medium", 
     "차량번호": "medium",
@@ -616,6 +617,55 @@ def detect_rrn_frn(text: str) -> list:
 
 
 # ──────────────────────────────────────────
+# 12. 운전면허번호
+
+# 현행: 지역 2자리(11~26, 28) + 발급 연도 2자리 + 일련번호 6자리 + 검증 2자리 (예: 11-23-456789-01)
+# 구형: 지역 이름 + 연도 2자리 + 일련번호 6자리 + 검증 2자리 (예: 서울 12-345678-90)
+# 검증번호 계산 규칙은 공개되어 있지 않아 자릿수와 지역 코드로만 확인한다.
+_DRIVER_REGION_CODE = r'(?:1[1-9]|2[0-68])'
+_DRIVER_REGION_NAME = r'(?:서울|부산|경기|강원|충북|충남|전북|전남|경북|경남|제주|대구|인천|광주|대전|울산)'
+_DRIVER_HYPHEN = _DRIVER_REGION_CODE + r'-\d{2}-\d{6}-\d{2}'
+_DRIVER_OLD = _DRIVER_REGION_NAME + r'\s?\d{2}-\d{6}-\d{2}'
+# 키워드 없이 나온 경우: 하이픈으로 나뉜 정확한 형식만 (붙여 쓴 12자리는 계좌번호와 구분되지 않음)
+_DRIVER_LICENSE = re.compile(
+    r'(?:(?<![A-Za-z0-9_\-])' + _DRIVER_HYPHEN + r'|(?<![가-힣])' + _DRIVER_OLD + r')(?![A-Za-z0-9_\-])'
+)
+_DRIVER_KEYWORDS = (
+    r'운전\s*면허\s*증?\s*번호|운전\s*면허\s*증?|면허\s*증?\s*번호|면허\s*증|'
+    r'driver\'?s?\s*licen[sc]e(?:\s*(?:no\.?|number|num))?'
+)
+# 키워드가 있는 경우: 붙여 쓴 12자리와 공백으로 나눈 형식도 허용
+_DRIVER_LICENSE_KEYWORD = re.compile(
+    r'(?:' + _DRIVER_KEYWORDS + r')[은는이가의도요를]?[\s:：\-(]*'
+    r'((?:' + _DRIVER_REGION_NAME + r'\s?\d{2}|' + _DRIVER_REGION_CODE + r'[-\s]?\d{2})[-\s]?\d{6}[-\s]?\d{2})(?!\d)',
+    re.IGNORECASE
+)
+
+def detect_driver_license(text: str) -> list:
+    results = []
+    matched_spans = []
+
+    for m in _DRIVER_LICENSE_KEYWORD.finditer(text):
+        span = _value_span(m)
+        if _no_overlap(span, matched_spans):
+            results.append({"type": "운전면허번호(키워드)", "value": _value_of(m, text), "span": span})
+            matched_spans.append(span)
+
+    # 계좌 키워드(계좌, 은행명 등) 바로 뒤의 번호는 형식이 같아도 계좌번호로 둔다.
+    account_spans = [m.span(1) for m in _ACC_PATTERNS["domestic_account_keyword"].finditer(text)]
+    for m in _DRIVER_LICENSE.finditer(text):
+        if not _no_overlap(m.span(), account_spans):
+            continue
+        if _preceded_by(_NON_PII_LABEL, text, m.start()):  # "문서번호 11-23-456789-01" 등
+            continue
+        if _no_overlap(m.span(), matched_spans):
+            results.append({"type": "운전면허번호", "value": m.group(), "span": m.span()})
+            matched_spans.append(m.span())
+
+    return results
+
+
+# ──────────────────────────────────────────
 # 11. 계좌번호 (국내 / IBAN / SWIFT)
 
 _ACC_PATTERNS = {
@@ -735,7 +785,8 @@ def detect_all(text: str) -> list:
         detect_card,          # 2. 카드번호 (BIN 검증)
         detect_rrn_frn,       # 3. 주민·외국인·법인등록번호 (생년월일·성별 자리 검증)
         detect_business_reg,  # 4. 사업자등록번호 (키워드 또는 검증번호)
-        detect_accounts,      # 5. 계좌번호 / IBAN / SWIFT
+        detect_driver_license,  # 5. 운전면허번호 (지역 코드 + 2-2-6-2 형식. 계좌번호보다 먼저 확인)
+        detect_accounts,      # 6. 계좌번호 / IBAN / SWIFT
         detect_vehicle,
         detect_cash_receipt,
         detect_corp_reg,
@@ -773,6 +824,8 @@ def make_mask(dtype: str, value: str = "") -> str:
         return "[이메일]"
     if "여권번호" in dtype:
         return "[여권번호]"
+    if "운전면허번호" in dtype:
+        return "[운전면허번호]"
     if "사업자등록번호" in dtype:
         return "[사업자등록번호]"
     if "법인등록번호" in dtype:
