@@ -8,6 +8,13 @@ from jose import JWTError, jwt
 from app.core.config import settings
 
 
+# 계정 역할. 관리자 화면의 권한 변경 목록과 같은 값만 허용한다.
+ROLE_ADMIN = "admin"
+ROLE_USER = "user"
+ALLOWED_ROLES = {ROLE_ADMIN, ROLE_USER, "pending", "rejected"}
+ACTIVE_ROLES = {ROLE_ADMIN, ROLE_USER}  # 서비스를 사용할 수 있는 역할
+
+
 def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
@@ -64,6 +71,12 @@ def get_current_user(token: str = Depends(oauth2_scheme)):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="사용자를 찾을 수 없습니다.",
+            )
+        # 승인 대기·거절 계정은 화면뿐 아니라 API에서도 막는다.
+        if user.role not in ACTIVE_ROLES:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="사용 권한이 없는 계정입니다.",
             )
         return user
     finally:

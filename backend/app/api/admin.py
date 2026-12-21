@@ -17,7 +17,7 @@ from app.core.database import (
     get_db,
     now_kst,
 )
-from app.core.security import decode_token
+from app.core.security import ALLOWED_ROLES, ROLE_ADMIN, decode_token
 from app.schemas.models import DashboardStats, LogEntry
 
 
@@ -26,9 +26,17 @@ bearer = HTTPBearer()
 KST = timezone(timedelta(hours=9))
 
 
-def get_current_admin(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
+def get_current_admin(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer),
+    db: Session = Depends(get_db),
+):
     payload = decode_token(credentials.credentials)
-    if payload.get("role") != "admin":
+    # 토큰에 적힌 role이 아니라 DB의 현재 role을 확인한다.
+    # (권한이 회수되거나 계정이 삭제된 뒤에도 기존 토큰으로 관리자 기능을 쓰는 것을 막음)
+    user = db.query(User).filter(User.username == payload.get("sub")).first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="사용자를 찾을 수 없습니다.")
+    if user.role != ROLE_ADMIN:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="관리자 권한이 필요합니다.")
     return payload
 
@@ -223,6 +231,8 @@ def update_user(user_id: int, body: dict, db: Session = Depends(get_db), current
         raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
     if user.username == current_admin.get("sub") and body.get("role") != "admin":
         raise HTTPException(status_code=400, detail="현재 로그인한 관리자 권한은 변경할 수 없습니다.")
+    if "role" in body and body["role"] not in ALLOWED_ROLES:
+        raise HTTPException(status_code=400, detail="유효하지 않은 권한입니다.")
     for key in ["name", "department", "role"]:
         if key in body:
             setattr(user, key, body[key])
