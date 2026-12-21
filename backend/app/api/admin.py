@@ -41,6 +41,15 @@ def get_current_admin(
     return payload
 
 
+# 로그 한 건의 유형별 탐지 개수.
+# 유형별 개수(entity_counts)를 기록하기 전의 로그는 유형 목록만 있으므로 유형마다 1건으로 센다.
+def _log_entity_counts(log: MaskingLog) -> dict:
+    if isinstance(log.entity_counts, dict) and log.entity_counts:
+        return log.entity_counts
+    types = [entity_type.strip() for entity_type in (log.entity_types or "").split(",")]
+    return {entity_type: 1 for entity_type in types if entity_type}
+
+
 @router.get("/stats", response_model=DashboardStats)
 def get_stats(db: Session = Depends(get_db), _=Depends(get_current_admin)):
     total_requests = db.query(MaskingLog).count()
@@ -50,11 +59,7 @@ def get_stats(db: Session = Depends(get_db), _=Depends(get_current_admin)):
 
     entity_counter = Counter()
     for log in db.query(MaskingLog).all():
-        if log.entity_types:
-            for entity_type in log.entity_types.split(","):
-                entity_type = entity_type.strip()
-                if entity_type:
-                    entity_counter[entity_type] += 1
+        entity_counter.update(_log_entity_counts(log))
 
     return DashboardStats(
         total_requests=total_requests,
@@ -73,8 +78,8 @@ def _entity_count(message: ChatMessage) -> int:
 def get_dashboard_summary(db: Session = Depends(get_db), _=Depends(get_current_admin)):
     logs = db.query(MaskingLog).order_by(MaskingLog.timestamp.desc()).all()
     today = now_kst().date()
-    month = now_kst().month
 
+    # 날짜 순 정렬이 연도를 넘어가도 유지되도록 문자열이 아닌 날짜 값을 키로 집계하고, 표시할 때만 문자열로 바꾼다.
     by_day = Counter()
     by_month = Counter()
     by_year = Counter()
@@ -83,38 +88,29 @@ def get_dashboard_summary(db: Session = Depends(get_db), _=Depends(get_current_a
     for log in logs:
         count = log.masked_count or 0
         if log.timestamp:
-            by_day[log.timestamp.strftime("%m/%d")] += count
-            by_month[log.timestamp.strftime("%Y-%m")] += count
-            by_year[str(log.timestamp.year)] += count
-        if log.entity_types:
-            for entity_type in log.entity_types.split(","):
-                entity_type = entity_type.strip()
-                if entity_type:
-                    entity_counter[entity_type] += count or 1
+            by_day[log.timestamp.date()] += count
+            by_month[(log.timestamp.year, log.timestamp.month)] += count
+            by_year[log.timestamp.year] += count
+        entity_counter.update(_log_entity_counts(log))
 
     return {
         "summary": {
             "total_requests": len(logs),
             "total_masked": sum(log.masked_count or 0 for log in logs),
-            "today_masked": sum(
-                log.masked_count or 0
-                for log in logs
-                if log.timestamp and log.timestamp.date() == today
-            ),
-            "month_masked": sum(
-                log.masked_count or 0
-                for log in logs
-                if log.timestamp and log.timestamp.month == month
-            ),
+            "today_masked": by_day[today],
+            "month_masked": by_month[(today.year, today.month)],
             "high_risk_count": sum(1 for log in logs if (log.risk_level or "").lower() == "high"),
             "pending_exception_requests": db.query(ExceptionRequest)
             .filter(ExceptionRequest.status == "pending")
             .count(),
         },
         "masking_stats": {
-            "day": [{"label": key, "count": value} for key, value in sorted(by_day.items())[-7:]],
-            "month": [{"label": key, "count": value} for key, value in sorted(by_month.items())[-6:]],
-            "year": [{"label": key, "count": value} for key, value in sorted(by_year.items())[-5:]],
+            "day": [{"label": day.strftime("%m/%d"), "count": value} for day, value in sorted(by_day.items())[-7:]],
+            "month": [
+                {"label": f"{year}-{month:02d}", "count": value}
+                for (year, month), value in sorted(by_month.items())[-6:]
+            ],
+            "year": [{"label": str(year), "count": value} for year, value in sorted(by_year.items())[-5:]],
         },
         "categories": [
             {"category": key, "count": value}
@@ -229,7 +225,8 @@ def update_user(user_id: int, body: dict, db: Session = Depends(get_db), current
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
-    if user.username == current_admin.get("sub") and body.get("role") != "admin":
+    # 자기 자신의 관리자 권한을 내리는 것만 막는다 (이름·부서 수정은 허용)
+    if user.username == current_admin.get("sub") and "role" in body and body["role"] != ROLE_ADMIN:
         raise HTTPException(status_code=400, detail="현재 로그인한 관리자 권한은 변경할 수 없습니다.")
     if "role" in body and body["role"] not in ALLOWED_ROLES:
         raise HTTPException(status_code=400, detail="유효하지 않은 권한입니다.")
