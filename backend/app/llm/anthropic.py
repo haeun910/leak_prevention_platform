@@ -18,13 +18,11 @@ class AnthropicLLM(BaseLLM):
             for m in messages
             if m.get("role") in {"user", "assistant"}
         ]
+        request = {"model": self.model, "max_tokens": 2048, "messages": chat_messages}
+        if system_messages:  # system 메시지가 없을 때 None을 보내면 API가 거절하므로 인자 자체를 생략
+            request["system"] = "\n".join(system_messages)
         async with AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY) as client:
-            response = await client.messages.create(
-                model=self.model,
-                max_tokens=2048,
-                system="\n".join(system_messages) if system_messages else None,
-                messages=chat_messages,
-            )
+            response = await client.messages.create(**request)
         return "".join(block.text for block in response.content if getattr(block, "type", "") == "text")
 
     def get_provider_name(self) -> str:

@@ -28,10 +28,10 @@ class Settings(BaseSettings):
     OPENAI_MODEL: str = "gpt-4o"
 
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-2.0-flash"
+    GEMINI_MODEL: str = "gemini-3.6-flash"
 
     ANTHROPIC_API_KEY: str = ""
-    ANTHROPIC_MODEL: str = "claude-3-5-sonnet-latest"
+    ANTHROPIC_MODEL: str = "claude-sonnet-5-5"
 
     GROQ_API_KEY: str = ""
 
