@@ -1,8 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 import time
 import uuid
+from collections import Counter
 
 from app.schemas.models import ChatRequest, ChatResponse, MaskRequest, MaskResponse
 from app.pipeline.regex_layer import detect_and_mask
@@ -94,18 +96,25 @@ async def chat_with_masking(req: ChatRequest, db: Session = Depends(get_db), cur
     # NER 추론은 CPU를 오래 점유하므로 이벤트 루프를 막지 않도록 스레드풀에서 실행
     exception_keywords = load_exception_keywords(db)
     pipeline_status = {}
+    pipeline_timings = {}
     masked_text, entities, overall_risk = await run_in_threadpool(
-        run_masking_pipeline, req.text, exception_keywords, status=pipeline_status
+        run_masking_pipeline, req.text, exception_keywords, timings=pipeline_timings, status=pipeline_status
     ) # ← run_masking_pipeline() 호출 : 결과 반환
     was_masked = len(entities) > 0
+    ner_applied = pipeline_status.get("ner_applied", True)
 
     if was_masked:
+        # 원문은 남기지 않고 유형·개수·길이·처리 시간만 기록
         db.add(MaskingLog(
             session_id=session_id,
-            entity_types=",".join(set(e.entity_type for e in entities)),
-            detection_stage=",".join(set(e.stage for e in entities)),
+            entity_types=",".join(sorted(set(e.entity_type for e in entities))),
+            detection_stage=",".join(sorted(set(e.stage for e in entities))),
             risk_level=overall_risk,
             masked_count=len(entities),
+            was_masked=True,
+            input_length=len(req.text),
+            entity_counts=dict(Counter(e.entity_type for e in entities)),
+            processing_time_ms=round(pipeline_timings.get("total", 0)),
         ))
         db.commit()
 
@@ -120,7 +129,18 @@ async def chat_with_masking(req: ChatRequest, db: Session = Depends(get_db), cur
         t_done = time.perf_counter()
     except Exception as e:
         print("LLM ERROR:", repr(e))
-        raise HTTPException(status_code=502, detail=f"LLM API 오류: {str(e)}")
+        # LLM 호출이 실패해도 화면이 사용자 메시지를 마스킹된 문장으로 바꿀 수 있도록 마스킹 결과를 함께 돌려준다.
+        return JSONResponse(
+            status_code=502,
+            content={
+                "detail": f"LLM API 오류: {str(e)}",
+                "question": masked_text,
+                "was_masked": was_masked,
+                "detected_entities": [entity.model_dump() for entity in entities],
+                "overall_risk": overall_risk,
+                "ner_applied": ner_applied,
+            },
+        )
     # 마스킹 → LLM 응답까지 전체 처리 시간
     print(
         f"[TIMING] chat provider={provider} llm={(t_done - t_llm) * 1000:.1f}ms "
@@ -135,7 +155,7 @@ async def chat_with_masking(req: ChatRequest, db: Session = Depends(get_db), cur
         was_masked=was_masked,
         detected_entities=entities,
         overall_risk=overall_risk,
-        ner_applied=pipeline_status.get("ner_applied", True),
+        ner_applied=ner_applied,
     )
 
 # < preview 엔드포인트 정의 > ← API (외부에 노출) : 프론트에서 HTTP 요청하면 받음
@@ -197,6 +217,9 @@ def save_messages(conv_id: str, body: dict, db: Session = Depends(get_db), curre
         ChatConversation.user_id == current_user.id
     ).first()
     if not conv:
+        # 같은 ID의 대화가 다른 사용자 소유로 이미 있으면 새로 만들 수 없음 (DB 오류 대신 404)
+        if db.query(ChatConversation.id).filter(ChatConversation.id == conv_id).first():
+            raise HTTPException(status_code=404, detail="대화를 찾을 수 없습니다.")
         conv = ChatConversation(
             id=conv_id,
             user_id=current_user.id,

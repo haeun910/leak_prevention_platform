@@ -6,7 +6,7 @@ import InputBox from '../features/chat/components/input/InputBox';
 import ProjectModal from '../features/chat/components/sidebar/ProjectModal';
 import { useChatProject } from '../features/chat/hooks/useChatProject';
 import { generateChatTitle } from '../features/chat/utils/generateChatTitle';
-import api, { previewMask, sendChat } from '../api/client';
+import api, { sendChat } from '../api/client';
 import './ChatPage.css';
 
 // =====================================================
@@ -151,48 +151,24 @@ function ChatPage() {
     }
   };
 
-  const applyPreviewMask = async (targetChatId, originalText, userMessageId) => {
-    try {
-      const { data } = await previewMask({
-        text: originalText,
-        session_id: targetChatId,
-      });
-      const detectedItems = [...new Set((data.detected_entities || []).map((item) => item.entity_type))];
-      const maskedUserMessage = {
-        id: userMessageId,
-        text: data.masked_text,
-        role: 'user',
-        timestamp: new Date().toISOString(),
-        wasMasked: data.was_masked,
-        detectedItems,
-        entities: data.detected_entities || [],
-        riskLevel: data.overall_risk || 'none',
-        // NER 모델이 동작하지 않아 정규식만 적용된 경우 말풍선에 경고 표시
-        nerSkipped: data.ner_applied === false,
-      };
+  // 서버가 돌려준 마스킹 결과로 사용자 메시지 객체를 만든다.
+  // maskedText에는 서버가 마스킹한 문장만 넣는다.
+  const buildMaskedUserMessage = (userMessageId, maskedText, data) => ({
+    id: userMessageId,
+    text: maskedText,
+    role: 'user',
+    timestamp: new Date().toISOString(),
+    wasMasked: Boolean(data.was_masked),
+    detectedItems: [...new Set((data.detected_entities || []).map((item) => item.entity_type))],
+    entities: data.detected_entities || [],
+    riskLevel: data.overall_risk || 'none',
+    // NER 모델이 동작하지 않아 정규식만 적용된 경우 말풍선에 경고 표시
+    nerSkipped: data.ner_applied === false,
+  });
 
-      setChats(prev => prev.map(chat => (
-        chat.id === targetChatId
-          ? {
-              ...chat,
-              messages: chat.messages.map((message) => (
-                message.id === userMessageId ? maskedUserMessage : message
-              )),
-              updatedAt: new Date().toISOString(),
-            }
-          : chat
-      )));
-
-      return maskedUserMessage;
-    } catch (err) {
-      console.error('마스킹 미리보기 실패:', err);
-      return null;
-    }
-  };
-
+  // 마스킹은 /mask/chat 한 번으로 처리한다.
+  // (전송 직전에 /mask/preview를 따로 부르면 같은 문장에 마스킹 파이프라인이 두 번 실행됨)
   const requestAIResponse = async (targetChatId, originalText, userMessageId, chatTitle = null) => {
-    const previewUserMessage = await applyPreviewMask(targetChatId, originalText, userMessageId);
-
     try {
       const { data } = await sendChat({
         text: originalText,
@@ -200,19 +176,7 @@ function ChatPage() {
         provider: llmProvider,
       });
 
-      const detectedItems = [...new Set((data.detected_entities || []).map((item) => item.entity_type))];
-      const maskedUserMessage = {
-        id: userMessageId,
-        text: data.question,
-        role: 'user',
-        timestamp: new Date().toISOString(),
-        wasMasked: data.was_masked,
-        detectedItems,
-        entities: data.detected_entities || [],
-        riskLevel: data.overall_risk || 'none',
-        // NER 모델이 동작하지 않아 정규식만 적용된 경우 말풍선에 경고 표시
-        nerSkipped: data.ner_applied === false,
-      };
+      const maskedUserMessage = buildMaskedUserMessage(userMessageId, data.question, data);
 
       const aiMessage = {
         id: crypto.randomUUID(),
@@ -244,9 +208,14 @@ function ChatPage() {
 
       await saveConversation(targetChatId, nextTitle || generateChatTitle(data.question), nextMessages);
     } catch (err) {
+      // LLM 호출만 실패한 경우 서버가 마스킹 결과를 함께 돌려주므로, 사용자 메시지는 마스킹된 문장으로 바꾼다.
+      const errorBody = err.response?.data;
+      const maskedUserMessage = typeof errorBody?.question === 'string'
+        ? buildMaskedUserMessage(userMessageId, errorBody.question, errorBody)
+        : null;
       const aiMessage = {
         id: crypto.randomUUID(),
-        text: err.response?.data?.detail || '백엔드 응답 처리 중 오류가 발생했습니다.',
+        text: (typeof errorBody?.detail === 'string' && errorBody.detail) || '백엔드 응답 처리 중 오류가 발생했습니다.',
         role: 'assistant',
         timestamp: new Date().toISOString(),
       };
@@ -257,7 +226,7 @@ function ChatPage() {
               ...chat,
               messages: [
                 ...chat.messages.map((message) => (
-                  message.id === userMessageId && previewUserMessage ? previewUserMessage : message
+                  message.id === userMessageId && maskedUserMessage ? maskedUserMessage : message
                 )),
                 aiMessage,
               ],

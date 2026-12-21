@@ -71,6 +71,9 @@ class LogEntry(BaseModel):
     detection_stage: str
     risk_level: str
     masked_count: int
+    input_length: Optional[int] = 0
+    entity_counts: Optional[dict] = None
+    processing_time_ms: Optional[int] = 0
 
     class Config:
         from_attributes = True
