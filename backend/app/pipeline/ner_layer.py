@@ -39,8 +39,8 @@ NER_MASK_LABELS = {
     "ORG_NAME":       "[기관명]",
     "PROJECT":        "[프로젝트명]",
     "PROJECT_NAME":   "[프로젝트명]",
-    "FINANCIAL":      "[금융번호]",
-    "FINANCIAL_NUM":  "[금융번호]",
+    "FINANCIAL":      "[금액]",       # 숫자가 들어간 금액 (예: 3억 5천만 원, 1,200만원)
+    "FINANCIAL_NUM":  "[금융번호]",   # 예전 모델의 레이블 (계좌·카드 등 번호)
 }
 
 # 위험도 매핑

@@ -81,6 +81,14 @@ def test_exception_keyword_is_not_masked(monkeypatch):
     assert masked == "한빛전자 견적" and entities == []
 
 
+def test_financial_label_is_masked_as_amount(monkeypatch):
+    # FINANCIAL은 숫자가 들어간 금액을 뜻한다 (계좌·카드 번호는 정규식 단계가 담당)
+    fake_ner(monkeypatch, {"3억": "FINANCIAL"})
+    masked, entities = ner_layer.apply_ner_layer("계약 금액 3억 확정")
+    assert masked == "계약 금액 [금액] 확정"
+    assert entities[0].entity_type == "금액"
+
+
 # ── 원문 기준 위치 환산 ──────────────────────────────────────────
 def test_pipeline_reports_ner_positions_in_original_text(monkeypatch):
     original = "김민준 연락처 010-1234-5678 메일 kim@corp.com 주소 판교로 확인"
