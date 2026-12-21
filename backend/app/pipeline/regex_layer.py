@@ -27,6 +27,36 @@ def _value_of(m, text):
     start, end = _value_span(m)
     return text[start:end]
 
+# (4) 값 바로 앞에 특정 라벨이 붙어 있는지 확인 (예: "문서번호 2024-0012-33"의 "문서번호")
+#     label_pattern은 '$'로 끝나는 패턴이어야 하며, 값 앞 _LABEL_WINDOW 글자 안에서만 찾는다.
+_LABEL_WINDOW = 30
+
+def _preceded_by(label_pattern, text, start):
+    return bool(label_pattern.search(text[max(0, start - _LABEL_WINDOW):start]))
+
+# 라벨과 값 사이에 올 수 있는 조사·구분자 (예: "주문번호는 ", "계좌: ", "문서번호(")
+_LABEL_TAIL = r'(?:[은는이가의로]|\s|[:：=#(\-])*$'
+
+# 개인정보가 아닌 식별번호 라벨. 형식만으로는 계좌번호와 구분되지 않는 숫자열이
+# 이 라벨 바로 뒤에 오면 계좌번호·카드번호·현금영수증으로 보지 않는다.
+# (주민등록번호처럼 자체 검증 규칙이 있는 유형에는 적용하지 않는다.)
+_NON_PII_LABEL = re.compile(
+    r'(?:(?:문서|주문|송장|운송장|견적|관리|일련|접수|예약|신청|발주|수주|계약|결재|품의|'
+    r'제품|상품|모델|부품|자산|티켓|이슈|버전)\s*(?:번호|코드|ID|No\.?)'
+    r'|시리얼(?:\s*번호)?|모델명|품번'
+    r'|(?:order|invoice|tracking|ticket|serial|document|doc)\s*(?:no\.?|number|num|id)?)'
+    + _LABEL_TAIL,
+    re.IGNORECASE
+)
+
+# 계좌를 뜻하는 라벨. 은행명은 넣지 않는다:
+# "우리 010-..."처럼 일반 단어와 겹치고, "국민은행 02-..."는 지점 전화번호일 수 있다.
+_ACCOUNT_LABEL = re.compile(
+    r'(?:계좌\s*번호|계좌|통장\s*번호|통장|account\s*(?:no\.?|number|num)?)'
+    + _LABEL_TAIL,
+    re.IGNORECASE
+)
+
 
 # < 위험도 매핑 > ──────────────────────────────────────────
 RISK_MAP = {
@@ -65,7 +95,13 @@ _PHONE = re.compile(
     r')'
     r'(?!\d)'
 )
-_PHONE_KEYWORDS = r'전화번호|전화|휴대폰|핸드폰|연락처|번호|TEL|tel|phone|mobile|연락|전번'
+# "번호"는 단독으로 쓰였을 때만 전화 키워드로 본다.
+# ("계좌번호 02-1234-5678"의 "번호"까지 전화 키워드로 보면 계좌번호가 전화번호로 분류됨)
+_PHONE_KEYWORDS = (
+    r'전화\s*번호|휴대\s*전화(?:\s*번호)?|휴대폰(?:\s*번호)?|핸드폰(?:\s*번호)?|폰\s*번호|'
+    r'팩스(?:\s*번호)?|전화|연락처|연락|전번|TEL|phone|mobile|fax|'
+    r'(?<![가-힣A-Za-z])번호'
+)
 _PHONE_KEYWORD = re.compile(
     r'(?:' + _PHONE_KEYWORDS + r')[\s:：\-]*'
     r'(01[01][-\s]?\d{3,4}[-\s]?\d{4}'
@@ -85,6 +121,9 @@ def detect_phone(text: str) -> list:
             matched_spans.append(span)
 
     for m in _PHONE.finditer(text):
+        # "계좌번호 02-1234-5678"처럼 계좌 라벨이 바로 앞에 있으면 계좌번호 탐지에 맡김
+        if _preceded_by(_ACCOUNT_LABEL, text, m.start()):
+            continue
         if _no_overlap(m.span(), matched_spans):
             results.append({"type": "전화번호", "value": m.group(), "span": m.span()})
             matched_spans.append(m.span())
@@ -176,6 +215,49 @@ _CARD_LENGTHS = sorted(_CARD_BINS_BY_LEN, reverse=True)  # 긴 길이부터 확�
 _CARD_CANDIDATE = re.compile(r'(?<![\d-])\d+(?:[-\s]\d+)*(?!\d)')
 _DIGIT_GROUP = re.compile(r'\d+')
 
+# BIN 목록에 없는 카드번호 보완 규칙
+#  - 카드번호다운 묶음(붙여쓰기, 4-4-4-4, Amex 4-6-5, Diners 4-6-4)일 때만 본다.
+#  - 16자리(또는 34/37로 시작하는 15자리)는 Luhn 검증번호가 맞으면 카드번호로 인정한다.
+#  - 바로 앞에 "카드"라는 말이 있으면 검증번호와 무관하게 14~16자리를 카드번호로 인정한다.
+#  - 계좌·현금영수증·개인정보가 아닌 식별번호 라벨이 바로 앞에 있으면 적용하지 않는다.
+_CARD_GROUPINGS = {(16,), (4, 4, 4, 4), (15,), (4, 6, 5), (14,), (4, 6, 4)}
+_CARD_LABEL = re.compile(r'(?:카드|card)' + r'(?:\s*(?:번호|no\.?|number|num))?' + _LABEL_TAIL, re.IGNORECASE)
+
+def _is_luhn_valid(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = int(ch)
+        if i % 2 == 1:
+            d = d * 2 - 9 if d > 4 else d * 2
+        total += d
+    return total % 10 == 0
+
+def _is_card_without_bin(digits: str, group_lengths: tuple, has_card_label: bool) -> bool:
+    if group_lengths not in _CARD_GROUPINGS:
+        return False
+    if has_card_label:
+        return True
+    if len(digits) == 16 or (len(digits) == 15 and digits[:2] in ("34", "37")):
+        return _is_luhn_valid(digits)
+    return False
+
+def _find_card_without_bin(text, groups, i, ends):
+    """묶음 i에서 시작하는 조합 중 BIN 없이도 카드번호로 볼 수 있는 마지막 묶음 번호를 반환 (없으면 None)"""
+    start = groups[i][0]
+    if start > 0 and (text[start - 1].isascii() and (text[start - 1].isalnum() or text[start - 1] == "_")):
+        return None  # 영문·숫자 토큰 안쪽
+    if any(_preceded_by(label, text, start) for label in (_ACCOUNT_LABEL, _NON_PII_LABEL, _RECEIPT_LABEL)):
+        return None
+    has_card_label = _preceded_by(_CARD_LABEL, text, start)
+    for j, digits in reversed(ends):
+        end = groups[j][1]
+        if end < len(text) and text[end].isascii() and (text[end].isalnum() or text[end] == "_"):
+            continue
+        lengths = tuple(e - s for s, e in groups[i:j + 1])
+        if _is_card_without_bin(digits, lengths, has_card_label):
+            return j
+    return None
+
 def detect_card(text: str) -> list:
     results = []
     for cand in _CARD_CANDIDATE.finditer(text):
@@ -195,6 +277,8 @@ def detect_card(text: str) -> list:
                 if len(d) in _CARD_BINS_BY_LEN and d[:6] in _CARD_BINS_BY_LEN[len(d)]:
                     found = j
                     break
+            if found is None:
+                found = _find_card_without_bin(text, groups, i, ends)
             if found is None:
                 i += 1
                 continue
@@ -266,6 +350,7 @@ _RECEIPT_KEYWORDS = (
     r'현금결제|현금거래|국세청|홈택스|손택스'
 )
 _RECEIPT_KEYWORD_PATTERN = re.compile(r'(?:' + _RECEIPT_KEYWORDS + r')[\s:：\-]*', re.IGNORECASE)
+_RECEIPT_LABEL = re.compile(r'(?:' + _RECEIPT_KEYWORDS + r')' + _LABEL_TAIL, re.IGNORECASE)
 
 def detect_cash_receipt(text: str) -> list:
     results = []
@@ -284,6 +369,8 @@ def detect_cash_receipt(text: str) -> list:
                 break
 
     for m in _CASH_16.finditer(text):
+        if _preceded_by(_NON_PII_LABEL, text, m.start()):  # "주문번호 1234..." 등은 현금영수증이 아님
+            continue
         if _no_overlap(m.span(), matched_spans):
             results.append({"type": "현금영수증", "value": m.group(), "span": m.span()})
             matched_spans.append(m.span())
@@ -532,10 +619,12 @@ def detect_rrn_frn(text: str) -> list:
 # 11. 계좌번호 (국내 / IBAN / SWIFT)
 
 _ACC_PATTERNS = {
+    # 앞뒤가 영문·숫자·밑줄이면 탐지하지 않음: "ghp_1234567890abc" 같은 토큰의 안쪽 숫자만
+    # 잘라 마스킹하면 뒤 단계(NER)가 토큰 전체를 알아보지 못한다.
     "domestic_account": re.compile(
-        r'(?<!\d)'
+        r'(?<![A-Za-z0-9_])'
         r'(?:\d{2,6}-\d{2,6}-\d{2,6}(?:-\d{1,6})?|\d{9,14})'
-        r'(?!\d)'
+        r'(?![A-Za-z0-9_])'
     ),
     "domestic_account_keyword": re.compile(
         r'(?:(?:계좌\s*번호|계좌|입금\s*계좌|출금\s*계좌|통장\s*번호|통장|'
@@ -622,6 +711,8 @@ def detect_accounts(text: str) -> list:
     for m in _ACC_PATTERNS["domestic_account"].finditer(text):
         span = m.span()
         if _DATE_LIKE.match(m.group()):  # 2024-01-15 같은 날짜는 계좌번호가 아님
+            continue
+        if _preceded_by(_NON_PII_LABEL, text, m.start()):  # "문서번호 2024-0012-33" 등은 계좌번호가 아님
             continue
         if _no_overlap(span, matched_spans):
             results.append({"type": "계좌번호(국내/일반)", "value": m.group(), "span": span})
