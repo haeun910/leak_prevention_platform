@@ -128,56 +128,100 @@ def _validate_model(model, loading_info):
         )
 
 
+# < 토큰별 레이블 예측 > ──────────────────────────────────────────
+MAX_TOKENS = 512      # 모델이 한 번에 읽을 수 있는 최대 토큰 수
+WINDOW_STRIDE = 64    # 긴 글을 여러 창으로 나눌 때 창끼리 겹치는 토큰 수
+
+
+def _run_model(model, model_inputs: dict) -> list:
+    """창 하나를 추론해 토큰별 레이블 번호 목록을 반환"""
+    import torch
+    with torch.no_grad():  # 불필요한 gradient 계산을 막아줌
+        outputs = model(**{name: torch.tensor([values]) for name, values in model_inputs.items()})
+    return torch.argmax(outputs.logits, dim=2)[0].tolist()  # 토큰마다 확률이 가장 높은 레이블 번호
+
+
+def _predict_token_labels(text: str) -> list:
+    """텍스트를 토큰으로 나눠 [(레이블, 시작 글자 위치, 끝 글자 위치), ...]를 반환.
+
+    MAX_TOKENS를 넘는 글은 WINDOW_STRIDE만큼 겹치는 여러 창으로 나눠 각각 추론한 뒤 합친다.
+    (예전에는 512토큰 뒤쪽이 잘려 NER이 적용되지 않았다.)
+    """
+    _add_windows_dll_dirs()
+    tokenizer, model = _load_model()
+    encoded = tokenizer(
+        text,
+        truncation=True,
+        max_length=MAX_TOKENS,
+        stride=WINDOW_STRIDE,
+        return_overflowing_tokens=True,  # 넘치는 부분을 다음 창으로 넘김
+        return_offsets_mapping=True,     # 각 토큰이 원문 몇 번째 글자인지
+    )
+    id2label = model.config.id2label  # 번호 → 레이블 이름
+    windows = []
+    for i, offsets in enumerate(encoded["offset_mapping"]):
+        model_inputs = {name: encoded[name][i] for name in tokenizer.model_input_names if name in encoded}
+        predictions = _run_model(model, model_inputs)
+        windows.append([
+            (id2label[pred_id], char_start, char_end)
+            for pred_id, (char_start, char_end) in zip(predictions, offsets)
+            if char_start != char_end  # 특수 토큰([CLS], [SEP] 등) 제외
+        ])
+    return _merge_windows(windows)
+
+
+def _merge_windows(windows: list) -> list:
+    """여러 창의 토큰 예측을 글자 위치 순서의 한 목록으로 합친다.
+
+    두 창에 모두 들어 있는 토큰은 창 가장자리에서 더 멀리 있는(앞뒤 문맥을 더 많이 본) 쪽 예측을 쓴다.
+    """
+    if len(windows) == 1:
+        return windows[0]
+    best = {}  # (시작, 끝) → (가장자리까지 거리, 레이블)
+    for tokens in windows:
+        last = len(tokens) - 1
+        for i, (label, char_start, char_end) in enumerate(tokens):
+            margin = min(i, last - i)
+            key = (char_start, char_end)
+            if key not in best or margin > best[key][0]:
+                best[key] = (margin, label)
+    return [(label, start, end) for (start, end), (_, label) in sorted(best.items())]
+
+
+def _decode_entities(token_labels: list) -> list:
+    """BIO 레이블을 엔티티 구간 [(유형, 시작, 끝), ...]으로 묶는다."""
+    spans = []
+    current = None  # [유형, 시작, 끝]
+    for label, char_start, char_end in token_labels:
+        if label.startswith("B-"):  # 새 엔티티 시작
+            if current:
+                spans.append(tuple(current))
+            current = [label[2:], char_start, char_end]
+        elif label.startswith("I-") and current and current[0] == label[2:]:  # 엔티티 계속 (끝 위치만 갱신)
+            current[2] = char_end
+        else:  # 엔티티 끝
+            if current:
+                spans.append(tuple(current))
+            current = None
+    if current:
+        spans.append(tuple(current))
+    return spans
+
+
 # < 개인정보 탐지 및 마스킹 > ──────────────────────────────────────────
 def apply_ner_layer(text: str, exception_keywords=()) -> tuple[str, List[DetectedEntity]]:
-    _add_windows_dll_dirs()
-    import torch
-    tokenizer, model = _load_model()
+    """NER로 탐지한 항목을 마스킹한다.
+
+    반환하는 엔티티의 start/end는 이 함수가 받은 text 기준 글자 위치다.
+    (정규식 마스킹을 거친 문장을 받으므로, 원문 기준 위치는 호출한 쪽에서 환산한다.)
+    """
     entities: List[DetectedEntity] = []
+    masked_text = text
+    offset = 0  # 마스킹 후 밀린 위치 보정값
+    protected = find_keyword_spans(text, exception_keywords)  # 예외 키워드 위치 (마스킹 제외)
 
-    # (1) 토크나이징 : 텍스트를 토큰으로 분리
-    inputs = tokenizer(
-        text,
-        return_tensors="pt", # pytorch 텐서 형태 변환
-        truncation=True, # 512 토큰 초과 시 자름
-        max_length=512, # 최대 토큰 수
-        return_offsets_mapping=True, # 각 토큰의 원본 문자열 offset(몇 번째 글자인지)을 알 수 있음
-    )
-    offset_mapping = inputs.pop("offset_mapping")[0].tolist() # offset_mapping은 모델 입력에서 제거하여 따로 보관
-
-    # (2) 모델 추론 : 모델이 각 토큰에 대해 labels 확률을 출력하면, argmax로 가장 높은 확률의 label index를 선택
-    with torch.no_grad(): # torch.no_grad() : 불필요한 gradient 계산을 막아줌
-        outputs = model(**inputs)
-    predictions = torch.argmax(outputs.logits, dim=2)[0].tolist() # 각 토큰의 레이블 확률 중 가장 높은 것의 인덱스를 선택
-    id2label = model.config.id2label # 인덱스를 레이블 이름으로 변환하는 dict
-    # BIO 순회에 필요한 상태 변수 초기화
-    current_entity = None 
-    current_start = None 
-    current_end = None 
-    masked_text = text 
-    offset = 0 # 마스킹 후 밀린 위치 보정값
-    protected = find_keyword_spans(text, exception_keywords) # 예외 키워드 위치 (마스킹 제외)
-
-    # (3) BIO 태그 순회
-    for pred_id, (char_start, char_end) in zip(predictions, offset_mapping):
-        if char_start == char_end:
-            continue # 특수 토큰 ([CLS], [SEP] 등) 스킵
-        label = id2label[pred_id]
-        if label.startswith("B-"): # 새 엔티티 시작
-            if current_entity:
-                masked_text, offset = _apply_mask(masked_text, current_entity, current_start, current_end, offset, entities, protected)
-            current_entity = label[2:]
-            current_start = char_start
-            current_end = char_end
-        elif label.startswith("I-") and current_entity == label[2:]: # 엔티티 계속 (끝 위치만 갱신)
-            current_end = char_end
-        else: # 엔티티 끝 → 이후 마스킹 실행
-            if current_entity:
-                masked_text, offset = _apply_mask(masked_text, current_entity, current_start, current_end, offset, entities, protected)
-            current_entity = None
-    # (4) 마지막 엔티티 처리
-    if current_entity:
-        masked_text, offset = _apply_mask(masked_text, current_entity, current_start, current_end, offset, entities, protected)
+    for entity_type, start, end in _decode_entities(_predict_token_labels(text)):
+        masked_text, offset = _apply_mask(masked_text, entity_type, start, end, offset, entities, protected)
 
     return masked_text, entities
 
@@ -219,8 +263,8 @@ def _apply_mask(text, entity_type, start, end, offset, entities, protected=()): 
                     original=name_part,
                     masked=label,
                     entity_type=label.strip("[]"),
-                    start=adj_start,
-                    end=adj_end,
+                    start=start,  # 입력 문장 기준 위치 (앞선 마스킹으로 밀린 값이 아님)
+                    end=start + len(name_part),
                     stage="ner",
                     risk_level=NER_RISK_MAP.get(entity_type, "medium"),
                 ))
@@ -238,8 +282,8 @@ def _apply_mask(text, entity_type, start, end, offset, entities, protected=()): 
         original=original, # 원본
         masked=label, # 마스킹
         entity_type=label.strip("[]"), # 화면 표시용 항목명 (예: PERSON → 이름)
-        start=adj_start, # 시작
-        end=adj_end, # 끝
+        start=start, # 시작 (입력 문장 기준 위치)
+        end=end, # 끝
         stage="ner", # 탐지 단계
         risk_level=NER_RISK_MAP.get(entity_type, "medium"), # 위험도
     ))

@@ -32,6 +32,38 @@ def load_exception_keywords(db: Session) -> list:
     return [row.keyword for row in rows if row.keyword]
 
 
+# < NER 엔티티 위치 환산 > : 정규식 마스킹을 거친 문장 기준 위치 → 원문 기준 위치
+# NER은 정규식이 이미 태그로 바꾼 문장을 읽으므로, 그 위치를 그대로 쓰면 원문과 어긋난다.
+# 정규식이 바꾼 구간(원문 길이 ≠ 태그 길이)만큼 되돌려 원문에서의 위치를 구한다.
+def to_original_spans(ner_entities: list, regex_entities: list) -> list:
+    replaced = []  # (마스킹된 문장에서의 시작, 끝, 원문에서의 시작, 끝)
+    shift = 0
+    for entity in sorted(regex_entities, key=lambda e: e.start):
+        masked_start = entity.start + shift
+        masked_end = masked_start + len(entity.masked)
+        replaced.append((masked_start, masked_end, entity.start, entity.end))
+        shift += len(entity.masked) - (entity.end - entity.start)
+
+    def to_original(pos: int, is_end: bool) -> int:
+        delta = 0
+        for masked_start, masked_end, original_start, original_end in replaced:
+            if (pos > masked_end) if is_end else (pos >= masked_end):  # 태그보다 뒤
+                delta = original_end - masked_end
+            elif (pos > masked_start) if is_end else (pos >= masked_start):  # 태그 안쪽 → 태그가 가린 원문 구간의 끝/시작
+                return original_end if is_end else original_start
+            else:
+                break
+        return pos + delta
+
+    return [
+        entity.model_copy(update={
+            "start": to_original(entity.start, is_end=False),
+            "end": to_original(entity.end, is_end=True),
+        })
+        for entity in ner_entities
+    ]
+
+
 # < 마스킹 파이프라인 (내부 로직) > : 텍스트 받아서 마스킹하고 엔티티 반환
 # timings에 dict를 넘기면 단계별 소요 시간(ms)을 채워 줌 (regex / ner / risk / total)
 # status에 dict를 넘기면 NER 적용 여부(ner_applied)를 채워 줌
@@ -53,7 +85,7 @@ def run_masking_pipeline(text: str, exception_keywords=(), timings=None, status=
     ner_applied = True
     try:
         text_after_ner, ner_entities = apply_ner_layer(text_after_regex, exception_keywords)
-        all_entities.extend(ner_entities)
+        all_entities.extend(to_original_spans(ner_entities, regex_entities))
     except Exception as e:
         print("NER ERROR:", repr(e))
         text_after_ner = text_after_regex
