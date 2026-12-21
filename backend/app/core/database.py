@@ -5,7 +5,7 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import settings
-from app.core.security import hash_password
+from app.core.security import hash_password, verify_password
 
 
 KST = timezone(timedelta(hours=9))
@@ -122,7 +122,22 @@ def _enable_row_level_security():
             conn.execute(text(f'ALTER TABLE "{table.name}" ENABLE ROW LEVEL SECURITY'))
 
 
+# 저장소에 공개된 기본값. 운영 DB에서 그대로 쓰면 누구나 토큰을 위조하거나 관리자로 로그인할 수 있다.
+INSECURE_JWT_SECRETS = {"", "dev-secret-change-in-production", "change-this-to-a-long-random-string"}
+DEFAULT_ADMIN_PASSWORD = "12345678"
+
+
+def _reject_insecure_defaults(problem: str):
+    # 로컬 개발(SQLite)에서는 경고만 하고, 외부 DB를 쓰는 운영 환경에서는 서버를 시작하지 않는다.
+    if IS_SQLITE:
+        print(f"[SECURITY] 경고: {problem} (로컬 SQLite라 계속 진행합니다. 운영 환경에서는 시작이 거부됩니다.)")
+        return
+    raise RuntimeError(f"[SECURITY] {problem} 환경변수를 설정한 뒤 다시 시작해 주세요.")
+
+
 def init_db():
+    if settings.JWT_SECRET_KEY in INSECURE_JWT_SECRETS:
+        _reject_insecure_defaults("JWT_SECRET_KEY가 기본값입니다.")
     Base.metadata.create_all(bind=engine)
     if engine.dialect.name == "postgresql":
         _enable_row_level_security()
@@ -132,7 +147,7 @@ def init_db():
         if not admin:
             admin = User(
                 username="admin",
-                password_hash=hash_password(settings.ADMIN_PASSWORD or "12345678"),
+                password_hash=hash_password(settings.ADMIN_PASSWORD or DEFAULT_ADMIN_PASSWORD),
                 name="관리자",
                 department="운영",
                 role="admin",
@@ -144,6 +159,8 @@ def init_db():
             admin.name = "관리자"
             admin.department = "운영"
             admin.role = "admin"
+        if verify_password(DEFAULT_ADMIN_PASSWORD, admin.password_hash):
+            _reject_insecure_defaults("admin 계정 비밀번호가 기본값(ADMIN_PASSWORD 미설정)입니다.")
         db.commit()
     finally:
         db.close()

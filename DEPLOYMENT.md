@@ -59,6 +59,9 @@ HF_TOKEN=<Read 토큰>
 ALLOWED_ORIGINS=*            # 5단계에서 Vercel 주소로 변경
 ```
 
+   `JWT_SECRET_KEY`와 `ADMIN_PASSWORD`는 필수입니다. 외부 DB(Supabase)를 쓰는데 둘 중 하나라도 기본값이면
+   서버가 `[SECURITY]` 오류를 내고 시작하지 않습니다. (로컬 SQLite에서는 경고만 출력)
+
 3. `backend` 폴더를 Space에 업로드합니다. **`.env`·DB·모델 가중치가 공개 Space에 올라가지 않도록 반드시 `--exclude`를 붙입니다.**
 
 ```bash
