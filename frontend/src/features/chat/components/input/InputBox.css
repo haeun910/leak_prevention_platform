@@ -134,6 +134,11 @@
   flex-shrink: 0;
 }
 
+.live-risk-hint.live-risk-warning {
+  color: #b45309;
+  font-weight: 600;
+}
+
 .live-risk-bar.risk-high {
   background: #fef2f2;
   border-color: #fecaca;

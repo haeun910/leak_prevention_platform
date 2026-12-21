@@ -25,6 +25,8 @@ class MaskResponse(BaseModel):
     detected_entities: List[DetectedEntity]
     was_masked: bool
     overall_risk: str = "none"
+    # NER 모델이 동작하지 않아 정규식만 적용된 경우 False (이름·주소 등 문맥 기반 항목은 검사되지 않음)
+    ner_applied: bool = True
 
 
 class ChatRequest(BaseModel):
@@ -40,6 +42,7 @@ class ChatResponse(BaseModel):
     was_masked: bool
     detected_entities: List[DetectedEntity]
     overall_risk: str
+    ner_applied: bool = True
 
 
 class LoginRequest(BaseModel):

@@ -74,6 +74,7 @@ function InputBox({
         setRisk({
           level: data.overall_risk || 'none',
           entities: data.detected_entities || [],
+          nerSkipped: data.ner_applied === false,
         });
       } catch (err) {
         console.error('실시간 검증 실패:', err);
@@ -172,12 +173,18 @@ function InputBox({
                       {detectedLabels.join(', ')} 감지됨
                     </span>
                   ) : (
-                    <span className="live-risk-text">감지된 민감정보 없음</span>
+                    <span className="live-risk-text">
+                      {risk.nerSkipped ? '형식 기반 민감정보 없음' : '감지된 민감정보 없음'}
+                    </span>
                   )}
                 </>
               )}
             </div>
-            {hasRisk && (
+            {!analyzing && risk.nerSkipped ? (
+              <span className="live-risk-hint live-risk-warning" role="alert">
+                이름·주소 등 문맥 기반 항목은 검사되지 않습니다.
+              </span>
+            ) : hasRisk && (
               <span className="live-risk-hint">전송 시 자동 마스킹됩니다.</span>
             )}
           </div>

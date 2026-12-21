@@ -143,6 +143,13 @@ function MessageBubble({ message, onEditMessage }) {
                 </div>
               )}
 
+              {/* NER 모델이 동작하지 않아 정규식만 적용된 메시지 경고 */}
+              {isUser && message.nerSkipped && (
+                <div className="ner-skipped-info" role="alert">
+                  ⚠ 이름·주소·문서명 등 문맥 기반 항목은 검사되지 않았습니다 (NER 모델 미동작)
+                </div>
+              )}
+
               <div className="message-footer">
                 {/* 시간 표시 */}
                 <div className="message-time">{formatTime(message.timestamp)}</div>

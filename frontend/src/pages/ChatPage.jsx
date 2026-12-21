@@ -167,6 +167,8 @@ function ChatPage() {
         detectedItems,
         entities: data.detected_entities || [],
         riskLevel: data.overall_risk || 'none',
+        // NER 모델이 동작하지 않아 정규식만 적용된 경우 말풍선에 경고 표시
+        nerSkipped: data.ner_applied === false,
       };
 
       setChats(prev => prev.map(chat => (
@@ -208,6 +210,8 @@ function ChatPage() {
         detectedItems,
         entities: data.detected_entities || [],
         riskLevel: data.overall_risk || 'none',
+        // NER 모델이 동작하지 않아 정규식만 적용된 경우 말풍선에 경고 표시
+        nerSkipped: data.ner_applied === false,
       };
 
       const aiMessage = {
@@ -317,6 +321,8 @@ function ChatPage() {
       text: capturedInput,
       role: 'user',
       timestamp: new Date().toISOString(),
+      // 아직 마스킹되지 않은 원문 → 브라우저 저장소에 기록하지 않음 (useChatProject의 toStorableChats)
+      pendingMask: true,
     };
 
     setIsLoading(true);
@@ -368,7 +374,7 @@ function ChatPage() {
         .slice(0, editedIndex + 1)
         .map(msg =>
           msg.id === messageId
-            ? { ...msg, text: capturedText, editedAt: new Date().toISOString() }
+            ? { ...msg, text: capturedText, editedAt: new Date().toISOString(), pendingMask: true }
             : msg
         );
 

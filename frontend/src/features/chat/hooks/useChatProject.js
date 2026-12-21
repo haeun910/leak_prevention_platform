@@ -28,6 +28,23 @@ import api from '../../../api/client';
 //                              삭제 실행 여부를 boolean으로 반환
 //                              ProjectPage는 반환값으로 navigate 여부를 판단
 // =====================================================
+// ── 브라우저 저장용 채팅 정리 ──
+// localStorage는 같은 PC를 쓰는 누구나 읽을 수 있으므로 원문 민감정보를 남기지 않는다.
+// 1) 아직 마스킹되지 않은 사용자 메시지(pendingMask)는 저장하지 않음
+// 2) 탐지 항목의 원문(original)은 빼고 저장
+export function toStorableChats(chats) {
+  return chats.map((chat) => ({
+    ...chat,
+    messages: (chat.messages || [])
+      .filter((message) => !message.pendingMask)
+      .map((message) => (
+        Array.isArray(message.entities)
+          ? { ...message, entities: message.entities.map(({ original, ...rest }) => rest) }
+          : message
+      )),
+  }));
+}
+
 export function useChatProject(userEmail) {
   const { showConfirm, showPrompt } = useModal();
 
@@ -77,7 +94,7 @@ export function useChatProject(userEmail) {
   // ── 채팅 자동 저장 ──
   useEffect(() => {
     if (!isDataLoaded) return;
-    localStorage.setItem(`chats_${userEmail}`, JSON.stringify(chats));
+    localStorage.setItem(`chats_${userEmail}`, JSON.stringify(toStorableChats(chats)));
   }, [chats, userEmail, isDataLoaded]);
 
   // ── 프로젝트 자동 저장 ──

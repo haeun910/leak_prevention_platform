@@ -32,7 +32,8 @@ def load_exception_keywords(db: Session) -> list:
 
 # < 마스킹 파이프라인 (내부 로직) > : 텍스트 받아서 마스킹하고 엔티티 반환
 # timings에 dict를 넘기면 단계별 소요 시간(ms)을 채워 줌 (regex / ner / risk / total)
-def run_masking_pipeline(text: str, exception_keywords=(), timings=None):
+# status에 dict를 넘기면 NER 적용 여부(ner_applied)를 채워 줌
+def run_masking_pipeline(text: str, exception_keywords=(), timings=None, status=None):
     original_text = text
     all_entities = []
     t_start = time.perf_counter()
@@ -46,12 +47,17 @@ def run_masking_pipeline(text: str, exception_keywords=(), timings=None):
 
     # 2차 모델 필터링
     # 로컬 NER 모델/torch 환경이 준비되지 않아도 정규식 마스킹과 LLM 흐름은 유지한다.
+    # 다만 NER이 빠지면 이름·주소 같은 항목이 가려지지 않으므로, 호출한 쪽이 사용자에게 알릴 수 있게 결과를 남긴다.
+    ner_applied = True
     try:
         text_after_ner, ner_entities = apply_ner_layer(text_after_regex, exception_keywords)
         all_entities.extend(ner_entities)
     except Exception as e:
         print("NER ERROR:", repr(e))
         text_after_ner = text_after_regex
+        ner_applied = False
+    if status is not None:
+        status["ner_applied"] = ner_applied
     t_ner = time.perf_counter()
 
     # 3차 위험도 판정
@@ -87,7 +93,10 @@ async def chat_with_masking(req: ChatRequest, db: Session = Depends(get_db), cur
     t_request = time.perf_counter()
     # NER 추론은 CPU를 오래 점유하므로 이벤트 루프를 막지 않도록 스레드풀에서 실행
     exception_keywords = load_exception_keywords(db)
-    masked_text, entities, overall_risk = await run_in_threadpool(run_masking_pipeline, req.text, exception_keywords) # ← run_masking_pipeline() 호출 : 결과 반환
+    pipeline_status = {}
+    masked_text, entities, overall_risk = await run_in_threadpool(
+        run_masking_pipeline, req.text, exception_keywords, status=pipeline_status
+    ) # ← run_masking_pipeline() 호출 : 결과 반환
     was_masked = len(entities) > 0
 
     if was_masked:
@@ -126,19 +135,24 @@ async def chat_with_masking(req: ChatRequest, db: Session = Depends(get_db), cur
         was_masked=was_masked,
         detected_entities=entities,
         overall_risk=overall_risk,
+        ner_applied=pipeline_status.get("ner_applied", True),
     )
 
 # < preview 엔드포인트 정의 > ← API (외부에 노출) : 프론트에서 HTTP 요청하면 받음
 @router.post("/preview", response_model=MaskResponse)
 def preview_masking(req: MaskRequest, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     """마스킹 결과 미리보기 (LLM 호출 없음)"""
-    masked_text, entities, overall_risk = run_masking_pipeline(req.text, load_exception_keywords(db)) # ← run_masking_pipeline() 호출 : 결과 반환
+    pipeline_status = {}
+    masked_text, entities, overall_risk = run_masking_pipeline(
+        req.text, load_exception_keywords(db), status=pipeline_status
+    ) # ← run_masking_pipeline() 호출 : 결과 반환
     return MaskResponse(
         # original_text는 보안 정책 상 개인정보를 포함 가능성이 있는 것도 있으니 응답에 포함하지 않음 ⇒ 필드 제거
         masked_text=masked_text,
         detected_entities=entities,
         was_masked=len(entities) > 0,
         overall_risk=overall_risk,
+        ner_applied=pipeline_status.get("ner_applied", True),
     )
 
 # < 대화 목록 조회 >

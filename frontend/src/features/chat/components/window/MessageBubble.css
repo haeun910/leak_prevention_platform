@@ -180,6 +180,18 @@
     margin-top: 8px;
   }
   
+  /* NER 모델 미동작 경고 (사용자 말풍선의 어두운 배경 위에서 구분되도록 테두리 강조) */
+  .ner-skipped-info {
+    font-size: 12px;
+    line-height: 1.4;
+    color: #fff;
+    background: rgba(251, 191, 36, 0.22);
+    border: 1px solid rgba(251, 191, 36, 0.7);
+    padding: 6px 10px;
+    border-radius: 8px;
+    margin-top: 8px;
+  }
+  
   .detected-items {
     font-size: 11px;
     opacity: 0.85;
