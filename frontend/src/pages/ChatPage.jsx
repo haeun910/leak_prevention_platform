@@ -137,7 +137,8 @@ function ChatPage() {
     try {
       await api.post(`/mask/conversations/${targetChatId}/messages`, {
         title,
-        messages: messages.map((message) => ({
+        // 전송에 실패해 마스킹되지 않은 채 남은 메시지(pendingMask)는 원문이므로 서버에 저장하지 않는다.
+        messages: messages.filter((message) => !message.pendingMask).map((message) => ({
           id: message.id,
           role: message.role,
           content: message.text,
